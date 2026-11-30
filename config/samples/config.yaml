@@ -1,0 +1,19 @@
+controller:
+  retryInterval: 1m
+  reconcileInterval: 10m
+forgejo:
+  apiURL: http://forgejo-http.local:3000
+  administratorCredentialsSecret:
+    name: forgejo-admin
+    namespace: local
+namespace:
+  tenantKey: capsule.clastix.io/tenant
+registry:
+  endpoints:
+    - id: external
+      url: https://forgejo.example.com
+    - id: internal
+      url: http://forgejo-http.local:3000
+  sharedOrganization: nguiland
+  sharedReaderTeam: package-readers
+  publisherTeam: package-publishers

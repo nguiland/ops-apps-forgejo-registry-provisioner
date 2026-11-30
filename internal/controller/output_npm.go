@@ -1,0 +1,35 @@
+package controller
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	registryv1alpha1 "github.com/nguiland/platform-apps-forgejo-registry-provisioner/api/v1alpha1"
+	"github.com/nguiland/platform-apps-forgejo-registry-provisioner/internal/config"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func npmSecret(resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string, endpoints []config.Endpoint, sharedOrganization string) (*corev1.Secret, error) {
+	var lines []string
+	for _, endpoint := range endpoints {
+		parsed, _ := url.Parse(endpoint.URL)
+		host := strings.ToLower(parsed.Host)
+		for _, owner := range []string{identity.Organization, sharedOrganization} {
+			lines = append(lines, fmt.Sprintf("//%s/api/packages/%s/npm/:_authToken=%s", host, owner, pat))
+		}
+	}
+	name := resource.Spec.Outputs.NPM.SecretName
+	if name == "" {
+		name = npmSecretName
+	}
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: resource.Namespace,
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{".npmrc": []byte(strings.Join(lines, "\n") + "\n")},
+	}, nil
+}

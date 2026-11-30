@@ -1,0 +1,9 @@
+version: "3"
+domain: nguiland.org
+repo: github.com/nguiland/platform-apps-forgejo-registry-provisioner
+resources:
+  - group: registry
+    version: v1alpha1
+    kind: ForgejoRegistryCredentials
+    path: api/v1alpha1/forgejo_registry_credentials_types.go
+    controller: true
