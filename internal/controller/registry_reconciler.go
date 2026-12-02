@@ -54,9 +54,6 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 	if err != nil {
 		return r.setFailure(ctx, resource, reasonFailed, err.Error())
 	}
-	if strings.EqualFold(identity.Organization, r.Config.Registry.SharedOrganization) {
-		return r.setFailure(ctx, resource, "InvalidConfiguration", "Namespace organization name conflicts with the configured shared organization")
-	}
 
 	adminSecret := &corev1.Secret{}
 	ref := r.Config.Forgejo.AdministratorCredentialsSecret
@@ -87,11 +84,15 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 }
 
 func (r *RegistryReconciler) ensureForgejoIdentity(ctx context.Context, api *forgejo.Client, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity) (string, error) {
-	if err := api.EnsurePrivateSharedOrganization(ctx, r.Config.Registry.SharedOrganization); err != nil {
+	sharedOrganization := r.Config.Registry.SharedOrganization
+	if err := api.EnsurePrivateSharedOrganization(ctx, sharedOrganization); err != nil {
 		return "", err
 	}
-	if err := api.EnsurePrivateOrganization(ctx, identity.Organization, resource.Namespace); err != nil {
-		return "", err
+	usesSharedOrganization := strings.EqualFold(identity.Organization, sharedOrganization)
+	if !usesSharedOrganization {
+		if err := api.EnsurePrivateOrganization(ctx, identity.Organization, resource.Namespace); err != nil {
+			return "", err
+		}
 	}
 	if err := api.EnsureUser(ctx, identity.Account, identity.Account+forgejoEmailSuffix, resource.Namespace); err != nil {
 		return "", err
@@ -107,15 +108,19 @@ func (r *RegistryReconciler) ensureForgejoIdentity(ctx context.Context, api *for
 		return "", err
 	}
 
-	if err := api.VerifyNotOrganizationOwner(ctx, r.Config.Registry.SharedOrganization, identity.Account); err != nil {
-		return "", err
+	if !usesSharedOrganization {
+		if err := api.VerifyNotOrganizationOwner(ctx, sharedOrganization, identity.Account); err != nil {
+			return "", err
+		}
 	}
-	sharedReaderID, err := api.EnsureSharedReaderTeam(ctx, r.Config.Registry.SharedOrganization, r.Config.Registry.SharedReaderTeam)
+	sharedReaderID, err := api.EnsureSharedReaderTeam(ctx, sharedOrganization, r.Config.Registry.SharedReaderTeam)
 	if err != nil {
 		return "", err
 	}
-	if err := api.EnsureTeamMembership(ctx, sharedReaderID, identity.Account); err != nil {
-		return "", err
+	if !usesSharedOrganization {
+		if err := api.EnsureTeamMembership(ctx, sharedReaderID, identity.Account); err != nil {
+			return "", err
+		}
 	}
 
 	return r.ensurePersonalAccessToken(ctx, api, resource, identity)

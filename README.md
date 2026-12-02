@@ -6,9 +6,9 @@ A Kubernetes controller that provisions namespace-isolated Forgejo package regis
 
 - A namespace opts in by carrying the configured `namespace.tenantKey` label (default: `capsule.clastix.io/tenant`). The controller has no Capsule dependency.
 - The controller creates a namespaced `ForgejoRegistryCredentials` resource named `registry`.
-- Each namespace gets a private Forgejo organization named after the namespace and a bot account named `<namespace>-bot`.
+- Each namespace gets a private Forgejo organization named after the namespace and a bot account named `<namespace>-bot`. The namespace whose name matches the shared organization reuses that organization instead of creating a separate one.
 - Each bot is an ordinary member of its namespace organization and a member of `package-publishers` with package-write permission.
-- Each bot is also a member of `nguiland/package-readers` for shared package reads.
+- Tenant bots are members of `platform/package-readers` for shared package reads. The bot for the `platform` namespace is already in that organization and is not added to its reader team.
 - One namespace-specific PAT is distributed through a canonical basic-auth Secret and enabled Docker, Maven, and npm output Secrets.
 - Every configured registry endpoint is included in generated outputs. Maven IDs are endpoint-specific.
 - The Helm chart is maintained separately; this repository owns the Go API types and generated CRD source.
@@ -37,7 +37,7 @@ registry:
       url: https://forgejo.example.com
     - id: internal
       url: http://forgejo-http.local:3000
-  sharedOrganization: nguiland
+  sharedOrganization: platform
   sharedReaderTeam: package-readers
   publisherTeam: package-publishers
 ```
@@ -78,7 +78,7 @@ Defaults and output names are declared in the API. The generated Docker config u
 
 Forgejo returns a PAT in plaintext only when it is created. When the canonical Secret is missing, the controller uses the administrator's Basic Auth credentials and `Sudo` header with Forgejo's user token API to list, replace, or create the namespace bot's PAT. This uses the `Sudo` API supported by Forgejo 15.0 and does not require the admin token-management routes added in Forgejo 16. The controller does not retain bot passwords or create a separate bootstrap Secret.
 
-The namespace PAT has the `write:package` scope. Forgejo organization/team membership remains the authorization boundary: namespace bots can write only to their own organization and read the shared organization through its reader team.
+The namespace PAT has the `write:package` scope. Forgejo organization/team membership remains the authorization boundary: namespace bots can write only to their own organization and read the shared organization through its reader team. The `platform` namespace bot writes to the shared organization through its publisher team and does not need reader-team membership.
 
 ## Development
 
