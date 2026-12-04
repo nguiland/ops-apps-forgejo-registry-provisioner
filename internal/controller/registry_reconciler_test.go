@@ -151,3 +151,222 @@ func TestEnsureForgejoIdentity_PlatformNamespaceUsesSharedOrganization_SkipShare
 		t.Errorf("shared reader team memberships = %d, want 0 for the platform bot", readerMemberships)
 	}
 }
+
+func TestReconcileSecrets_BootstrapDockerSecretIsMarked_AdoptSecret(t *testing.T) {
+	resource := &registryv1alpha1.ForgejoRegistryCredentials{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      registryResourceName,
+			Namespace: "platform",
+			UID:       types.UID("registry-uid"),
+		},
+		Spec: registryv1alpha1.ForgejoRegistryCredentialsSpec{
+			CredentialsSecret: registryv1alpha1.SecretOutputSpec{Name: canonicalSecretName},
+			Outputs: registryv1alpha1.RegistryOutputs{
+				Docker: registryv1alpha1.DockerOutputSpec{SecretName: dockerSecretName},
+				Maven:  registryv1alpha1.MavenOutputSpec{SecretName: mavenSecretName},
+				NPM:    registryv1alpha1.NPMOutputSpec{SecretName: npmSecretName},
+			},
+		},
+	}
+	bootstrapDocker := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      dockerSecretName,
+			Namespace: "platform",
+			Annotations: map[string]string{
+				bootstrapNamespaceAnnotation: "platform",
+				"example.com/keep":           "true",
+			},
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{"old.example.com":{"auth":"b2xk"}}}`),
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := registryv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(resource, bootstrapDocker).Build()
+	reconciler := &RegistryReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Scheme:    scheme,
+		Config: config.Config{
+			Registry: config.Registry{
+				SharedOrganization: "platform",
+				Endpoints: []config.Endpoint{
+					{ID: "external", URL: "https://forgejo.example.com"},
+					{ID: "internal", URL: "http://forgejo-http.local:3000"},
+				},
+			},
+		},
+	}
+	identity := namespaceIdentity{
+		Tenant:       "platform",
+		Organization: "platform",
+		Account:      "platform-bot",
+	}
+	if err := reconciler.reconcileSecrets(context.Background(), resource, identity, "controller-pat"); err != nil {
+		t.Fatalf("reconcileSecrets() error = %v", err)
+	}
+
+	updated := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), types.NamespacedName{Namespace: "platform", Name: dockerSecretName}, updated); err != nil {
+		t.Fatalf("Get(docker Secret) error = %v", err)
+	}
+	if !metav1.IsControlledBy(updated, resource) {
+		t.Fatalf("adopted docker Secret is not controlled by ForgejoRegistryCredentials")
+	}
+	if updated.Labels[ManagedOutputLabel] != "docker" {
+		t.Errorf("docker Secret label = %q, want docker", updated.Labels[ManagedOutputLabel])
+	}
+	if _, exists := updated.Annotations[bootstrapNamespaceAnnotation]; exists {
+		t.Errorf("bootstrap handoff annotation was not removed after adoption")
+	}
+	if updated.Annotations["example.com/keep"] != "true" {
+		t.Errorf("unrelated annotation was lost: %+v", updated.Annotations)
+	}
+	var configPayload dockerConfig
+	if err := json.Unmarshal(updated.Data[corev1.DockerConfigJsonKey], &configPayload); err != nil {
+		t.Fatalf("Unmarshal(.dockerconfigjson) error = %v", err)
+	}
+	if len(configPayload.Auths) != 2 {
+		t.Errorf("adopted docker Secret auth entries = %d, want 2 (%+v)", len(configPayload.Auths), configPayload.Auths)
+	}
+}
+
+func TestReconcileSecrets_DockerSecretIsUnmarked_RejectAdoption(t *testing.T) {
+	resource := &registryv1alpha1.ForgejoRegistryCredentials{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      registryResourceName,
+			Namespace: "platform",
+			UID:       types.UID("registry-uid"),
+		},
+		Spec: registryv1alpha1.ForgejoRegistryCredentialsSpec{
+			CredentialsSecret: registryv1alpha1.SecretOutputSpec{Name: canonicalSecretName},
+			Outputs: registryv1alpha1.RegistryOutputs{
+				Docker: registryv1alpha1.DockerOutputSpec{SecretName: dockerSecretName},
+			},
+		},
+	}
+	unmarked := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      dockerSecretName,
+			Namespace: "platform",
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := registryv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(resource, unmarked).Build()
+	reconciler := &RegistryReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Scheme:    scheme,
+		Config: config.Config{
+			Registry: config.Registry{
+				SharedOrganization: "platform",
+				Endpoints:          []config.Endpoint{{ID: "external", URL: "https://forgejo.example.com"}},
+			},
+		},
+	}
+	identity := namespaceIdentity{
+		Tenant:       "platform",
+		Organization: "platform",
+		Account:      "platform-bot",
+	}
+	if err := reconciler.reconcileSecrets(context.Background(), resource, identity, "controller-pat"); err == nil {
+		t.Fatalf("expected error refusing to adopt unmarked Secret, got nil")
+	}
+}
+
+func TestEnsurePersonalAccessToken_BootstrapCanonicalSecretIsMarked_CreateNewToken(t *testing.T) {
+	var createdToken bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/users/admin/tokens":
+			_ = json.NewEncoder(w).Encode([]forgejo.AccessToken{})
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/users/platform-bot/tokens":
+			_ = json.NewEncoder(w).Encode([]forgejo.AccessToken{})
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/users/platform-bot/tokens":
+			createdToken = true
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(forgejo.AccessToken{ID: 1, Name: packageRegistryTokenName, Token: "controller-pat"})
+		default:
+			t.Errorf("unexpected Forgejo request: %s %s", req.Method, req.URL.Path)
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+
+	resource := &registryv1alpha1.ForgejoRegistryCredentials{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      registryResourceName,
+			Namespace: "platform",
+			UID:       types.UID("registry-uid"),
+		},
+		Spec: registryv1alpha1.ForgejoRegistryCredentialsSpec{
+			CredentialsSecret: registryv1alpha1.SecretOutputSpec{Name: canonicalSecretName},
+		},
+	}
+	bootstrapCanonical := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        canonicalSecretName,
+			Namespace:   "platform",
+			Annotations: map[string]string{bootstrapNamespaceAnnotation: "platform"},
+		},
+		Type: corev1.SecretTypeBasicAuth,
+		Data: map[string][]byte{
+			usernameKey: []byte("platform-bot"),
+			passwordKey: []byte("bootstrap-pat"),
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := registryv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(resource, bootstrapCanonical).Build()
+	reconciler := &RegistryReconciler{
+		Client:    kubeClient,
+		APIReader: kubeClient,
+		Scheme:    scheme,
+		Config:    config.Config{Namespace: "platform"},
+	}
+	identity := namespaceIdentity{
+		Tenant:       "platform",
+		Organization: "platform",
+		Account:      "platform-bot",
+	}
+
+	pat, err := reconciler.ensurePersonalAccessToken(context.Background(), forgejo.New(server.URL, "admin", "password"), resource, identity)
+	if err != nil {
+		t.Fatalf("ensurePersonalAccessToken() error = %v", err)
+	}
+	if !createdToken || pat != "controller-pat" {
+		t.Fatalf("ensurePersonalAccessToken() = %q (created=%v), want controller-pat (created=true)", pat, createdToken)
+	}
+	if err := reconciler.reconcileCanonicalCredentialsSecret(context.Background(), resource, identity, pat); err != nil {
+		t.Fatalf("reconcileCanonicalCredentialsSecret() error = %v", err)
+	}
+	updated := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), types.NamespacedName{Namespace: "platform", Name: canonicalSecretName}, updated); err != nil {
+		t.Fatalf("Get(canonical Secret) error = %v", err)
+	}
+	if !metav1.IsControlledBy(updated, resource) {
+		t.Fatalf("canonical Secret is not controlled by ForgejoRegistryCredentials after adoption")
+	}
+	if string(updated.Data[passwordKey]) != "controller-pat" {
+		t.Errorf("canonical Secret password = %q, want controller-pat", string(updated.Data[passwordKey]))
+	}
+}

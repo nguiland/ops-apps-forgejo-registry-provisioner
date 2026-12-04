@@ -137,11 +137,12 @@ func (r *RegistryReconciler) ensurePersonalAccessToken(ctx context.Context, admi
 		Name:      secretName,
 	}, current)
 	if err == nil {
-		if !metav1.IsControlledBy(current, resource) {
+		if metav1.IsControlledBy(current, resource) {
+			if len(current.Data[passwordKey]) > 0 && string(current.Data[usernameKey]) == identity.Account {
+				return string(current.Data[passwordKey]), nil
+			}
+		} else if !isAdoptableBootstrapSecret(current, resource.Namespace) {
 			return "", fmt.Errorf("Canonical credentials Secret %s/%s already exists and is not owned by this resource", resource.Namespace, secretName)
-		}
-		if len(current.Data[passwordKey]) > 0 && string(current.Data[usernameKey]) == identity.Account {
-			return string(current.Data[passwordKey]), nil
 		}
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -178,16 +179,32 @@ func (r *RegistryReconciler) createOrUpdateSecret(ctx context.Context, owner *re
 	if err != nil {
 		return err
 	}
-	if owner != nil && !metav1.IsControlledBy(current, owner) {
+	return r.updateExistingSecret(ctx, owner, current, desired)
+}
+
+func (r *RegistryReconciler) updateExistingSecret(
+	ctx context.Context,
+	owner *registryv1alpha1.ForgejoRegistryCredentials,
+	current *corev1.Secret,
+	desired *corev1.Secret,
+) error {
+	controlled := owner != nil && metav1.IsControlledBy(current, owner)
+	if owner != nil && !controlled && !isAdoptableBootstrapSecret(current, owner.Namespace) {
 		return fmt.Errorf("Secret %s/%s already exists and is not owned by this resource", desired.Namespace, desired.Name)
 	}
 	labels := mergeLabels(current.Labels, desired.Labels)
-	if current.Type == desired.Type && reflect.DeepEqual(current.Data, desired.Data) && reflect.DeepEqual(current.Labels, labels) {
+	annotations := withoutBootstrapAnnotation(current.Annotations)
+	if (owner == nil || controlled) &&
+		current.Type == desired.Type &&
+		reflect.DeepEqual(current.Data, desired.Data) &&
+		reflect.DeepEqual(current.Labels, labels) &&
+		reflect.DeepEqual(current.Annotations, annotations) {
 		return nil
 	}
 	current.Type = desired.Type
 	current.Data = desired.Data
 	current.Labels = labels
+	current.Annotations = annotations
 	if owner != nil {
 		if err := controllerutil.SetControllerReference(
 			owner,
@@ -201,14 +218,38 @@ func (r *RegistryReconciler) createOrUpdateSecret(ctx context.Context, owner *re
 	return r.Update(ctx, current)
 }
 
+func isAdoptableBootstrapSecret(secret *corev1.Secret, namespace string) bool {
+	if secret == nil || metav1.GetControllerOf(secret) != nil {
+		return false
+	}
+	return secret.Annotations[bootstrapNamespaceAnnotation] == namespace
+}
+
+func withoutBootstrapAnnotation(current map[string]string) map[string]string {
+	if _, exists := current[bootstrapNamespaceAnnotation]; !exists {
+		return current
+	}
+	annotations := make(map[string]string, len(current)-1)
+	for k, v := range current {
+		if k != bootstrapNamespaceAnnotation {
+			annotations[k] = v
+		}
+	}
+	if len(annotations) == 0 {
+		return nil
+	}
+	return annotations
+}
+
 func mergeLabels(current map[string]string, desired map[string]string) map[string]string {
-	if current == nil {
-		current = map[string]string{}
+	merged := make(map[string]string, len(current)+len(desired))
+	for k, v := range current {
+		merged[k] = v
 	}
 	for k, v := range desired {
-		current[k] = v
+		merged[k] = v
 	}
-	return current
+	return merged
 }
 
 func (r *RegistryReconciler) setReady(ctx context.Context, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity) error {
