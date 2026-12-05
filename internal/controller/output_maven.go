@@ -54,7 +54,13 @@ type mavenActiveProfiles struct {
 	Items []string `xml:"activeProfile"`
 }
 
-func mavenSecret(resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string, cfg config.Config) (*corev1.Secret, error) {
+func mavenSecret(
+	resource *registryv1alpha1.ForgejoRegistryCredentials,
+	identity namespaceIdentity,
+	pat string,
+	cfg config.Config,
+	sharedOrganizations []string,
+) (*corev1.Secret, error) {
 	serverID := resource.Spec.Outputs.Maven.ServerID
 	if serverID == "" {
 		serverID = mavenServerID
@@ -64,20 +70,17 @@ func mavenSecret(resource *registryv1alpha1.ForgejoRegistryCredentials, identity
 	for _, endpoint := range cfg.Registry.Endpoints {
 		base := strings.TrimRight(endpoint.URL, "/")
 		tenantID := serverID + "-" + endpoint.ID
-		sharedID := sharedMavenServerIDPrefix + "-" + endpoint.ID
-		settings.Servers.Items = append(settings.Servers.Items,
-			mavenServer{
-				ID:       tenantID,
-				Username: identity.Account,
-				Password: pat,
-			},
-			mavenServer{
-				ID:       sharedID,
-				Username: identity.Account,
-				Password: pat,
-			},
-		)
-		for _, owner := range []struct{ name, id string }{{identity.Organization, tenantID}, {cfg.Registry.SharedOrganization, sharedID}} {
+		settings.Servers.Items = append(settings.Servers.Items, mavenServer{ID: tenantID, Username: identity.Account, Password: pat})
+		owners := []struct{ name, id string }{{identity.Organization, tenantID}}
+		for _, sharedOrganization := range sharedOrganizations {
+			if strings.EqualFold(sharedOrganization, identity.Organization) {
+				continue
+			}
+			sharedID := sharedMavenServerIDPrefix + "-" + sharedOrganization + "-" + endpoint.ID
+			settings.Servers.Items = append(settings.Servers.Items, mavenServer{ID: sharedID, Username: identity.Account, Password: pat})
+			owners = append(owners, struct{ name, id string }{sharedOrganization, sharedID})
+		}
+		for _, owner := range owners {
 			repository := mavenRepository{
 				ID:        owner.id,
 				URL:       fmt.Sprintf("%s/api/packages/%s/maven", base, owner.name),

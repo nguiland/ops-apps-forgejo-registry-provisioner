@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,12 +21,21 @@ func TestNPMSecret_MultipleEndpointsArePresent_GenerateTenantAndSharedAuth(t *te
 			ID:  "internal",
 			URL: "http://forgejo-http.local:3000",
 		},
-	}, "nguiland")
+	}, []string{"angular", "nestjs"})
 	if err != nil {
 		t.Fatalf("npmSecret() error = %v", err)
 	}
-	if got := len(splitNonEmpty(string(secret.Data[".npmrc"]))); got != 4 {
-		t.Fatalf("npm auth entry count = %d, want 4", got)
+	want := []string{
+		"//forgejo.example.com/api/packages/platform/npm/:_authToken=pat",
+		"//forgejo.example.com/api/packages/angular/npm/:_authToken=pat",
+		"//forgejo.example.com/api/packages/nestjs/npm/:_authToken=pat",
+		"//forgejo-http.local:3000/api/packages/platform/npm/:_authToken=pat",
+		"//forgejo-http.local:3000/api/packages/angular/npm/:_authToken=pat",
+		"//forgejo-http.local:3000/api/packages/nestjs/npm/:_authToken=pat",
+	}
+	got := splitNonEmpty(string(secret.Data[".npmrc"]))
+	if !slices.Equal(got, want) {
+		t.Errorf("npm auth entries = %#v, want %#v", got, want)
 	}
 }
 

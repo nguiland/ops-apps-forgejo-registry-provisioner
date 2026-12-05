@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	registryv1alpha1 "github.com/nguiland/platform-apps-forgejo-registry-provisioner/api/v1alpha1"
@@ -68,13 +69,17 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 	if adminUser == "" || strings.TrimSpace(adminPassword) == "" {
 		return r.setFailure(ctx, resource, reasonFailed, "Administrator Secret must contain non-empty username and password keys")
 	}
-
-	api := forgejo.New(r.Config.Forgejo.APIURL, adminUser, adminPassword)
-	pat, err := r.ensureForgejoIdentity(ctx, api, resource, identity)
+	sharedOrganizations, err := r.sharedOrganizations(ctx)
 	if err != nil {
 		return r.setFailure(ctx, resource, reasonFailed, err.Error())
 	}
-	if err := r.reconcileSecrets(ctx, resource, identity, pat); err != nil {
+
+	api := forgejo.New(r.Config.Forgejo.APIURL, adminUser, adminPassword)
+	pat, err := r.ensureForgejoIdentity(ctx, api, resource, identity, sharedOrganizations)
+	if err != nil {
+		return r.setFailure(ctx, resource, reasonFailed, err.Error())
+	}
+	if err := r.reconcileSecrets(ctx, resource, identity, pat, sharedOrganizations); err != nil {
 		return r.setFailure(ctx, resource, reasonSecretFailed, err.Error())
 	}
 	if err := r.setReady(ctx, resource, identity); err != nil {
@@ -83,12 +88,14 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 	return reconcile.Result{RequeueAfter: r.Config.Controller.ReconcileInterval.Duration}, nil
 }
 
-func (r *RegistryReconciler) ensureForgejoIdentity(ctx context.Context, api *forgejo.Client, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity) (string, error) {
-	sharedOrganization := r.Config.Registry.SharedOrganization
-	if err := api.EnsurePrivateSharedOrganization(ctx, sharedOrganization); err != nil {
-		return "", err
-	}
-	usesSharedOrganization := strings.EqualFold(identity.Organization, sharedOrganization)
+func (r *RegistryReconciler) ensureForgejoIdentity(
+	ctx context.Context,
+	api *forgejo.Client,
+	resource *registryv1alpha1.ForgejoRegistryCredentials,
+	identity namespaceIdentity,
+	sharedOrganizations []string,
+) (string, error) {
+	usesSharedOrganization := containsFold(sharedOrganizations, identity.Organization)
 	if !usesSharedOrganization {
 		if err := api.EnsurePrivateOrganization(ctx, identity.Organization, resource.Namespace); err != nil {
 			return "", err
@@ -108,22 +115,81 @@ func (r *RegistryReconciler) ensureForgejoIdentity(ctx context.Context, api *for
 		return "", err
 	}
 
-	if !usesSharedOrganization {
-		if err := api.VerifyNotOrganizationOwner(ctx, sharedOrganization, identity.Account); err != nil {
-			return "", err
-		}
-	}
-	sharedReaderID, err := api.EnsureSharedReaderTeam(ctx, sharedOrganization, r.Config.Registry.SharedReaderTeam)
-	if err != nil {
+	if err := r.ensureSharedOrganizations(ctx, api, identity, sharedOrganizations); err != nil {
 		return "", err
-	}
-	if !usesSharedOrganization {
-		if err := api.EnsureTeamMembership(ctx, sharedReaderID, identity.Account); err != nil {
-			return "", err
-		}
 	}
 
 	return r.ensurePersonalAccessToken(ctx, api, resource, identity)
+}
+
+func (r *RegistryReconciler) ensureSharedOrganizations(
+	ctx context.Context,
+	api *forgejo.Client,
+	identity namespaceIdentity,
+	sharedOrganizations []string,
+) error {
+	for _, sharedOrganization := range sharedOrganizations {
+		if err := api.EnsurePrivateSharedOrganization(ctx, sharedOrganization); err != nil {
+			return err
+		}
+		sharedReaderID, err := api.EnsureSharedReaderTeam(ctx, sharedOrganization, r.Config.Registry.SharedReaderTeam)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(identity.Organization, sharedOrganization) {
+			continue
+		}
+		if err := api.VerifyNotOrganizationOwner(ctx, sharedOrganization, identity.Account); err != nil {
+			return err
+		}
+		if err := api.EnsureTeamMembership(ctx, sharedReaderID, identity.Account); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *RegistryReconciler) sharedOrganizations(ctx context.Context) ([]string, error) {
+	organizations := map[string]struct{}{strings.ToLower(r.Config.Registry.SharedOrganization): {}}
+	namespaces := &corev1.NamespaceList{}
+	if err := r.APIReader.List(ctx, namespaces); err != nil {
+		return nil, fmt.Errorf("Could not list namespaces to find shared package organizations: %w", err)
+	}
+	for i := range namespaces.Items {
+		namespace := &namespaces.Items[i]
+		value, exists := namespace.Annotations[sharedOrganizationAnnotation]
+		if !exists || value == "false" {
+			continue
+		}
+		if value != "true" {
+			return nil, fmt.Errorf("Namespace %q annotation %q must be \"true\" or \"false\", got %q", namespace.Name, sharedOrganizationAnnotation, value)
+		}
+		if strings.TrimSpace(namespace.Labels[r.Config.NamespaceConfig.TenantKey]) == "" {
+			continue
+		}
+		identity, err := newNamespaceIdentity(namespace.Name, namespace.Labels[r.Config.NamespaceConfig.TenantKey])
+		if err != nil {
+			return nil, err
+		}
+		organizations[identity.Organization] = struct{}{}
+	}
+	result := make([]string, 0, len(organizations))
+	for organization := range organizations {
+		if organization != "" {
+			result = append(result, organization)
+		}
+	}
+	sort.Strings(result)
+	return result, nil
+}
+
+func containsFold(values []string, value string) bool {
+	for _, candidate := range values {
+		if strings.EqualFold(candidate, value) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *RegistryReconciler) ensurePersonalAccessToken(ctx context.Context, admin *forgejo.Client, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity) (string, error) {
@@ -297,13 +363,17 @@ func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&registryv1alpha1.ForgejoRegistryCredentials{}).
 		Owns(&corev1.Secret{}).
-		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-			return []reconcile.Request{{
-				NamespacedName: types.NamespacedName{
-					Namespace: obj.GetName(),
-					Name:      registryResourceName,
-				},
-			}}
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+			resources := &registryv1alpha1.ForgejoRegistryCredentialsList{}
+			if err := r.APIReader.List(ctx, resources); err != nil {
+				return nil
+			}
+			requests := make([]reconcile.Request, 0, len(resources.Items))
+			for i := range resources.Items {
+				resource := &resources.Items[i]
+				requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: resource.Namespace, Name: registryResourceName}})
+			}
+			return requests
 		})).
 		Complete(r)
 }

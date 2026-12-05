@@ -26,9 +26,8 @@ func TestMavenSecret_MultipleEndpointsArePresent_GenerateTenantAndSharedReposito
 					URL: "http://forgejo-http.local:3000",
 				},
 			},
-			SharedOrganization: "nguiland",
 		},
-	})
+	}, []string{"common-utils", "microservices"})
 	if err != nil {
 		t.Fatalf("mavenSecret() error = %v", err)
 	}
@@ -36,10 +35,16 @@ func TestMavenSecret_MultipleEndpointsArePresent_GenerateTenantAndSharedReposito
 	for _, expected := range []string{
 		"forgejo-external",
 		"forgejo-internal",
-		sharedMavenServerIDPrefix + "-external",
-		sharedMavenServerIDPrefix + "-internal",
+		sharedMavenServerIDPrefix + "-common-utils-external",
+		sharedMavenServerIDPrefix + "-common-utils-internal",
+		sharedMavenServerIDPrefix + "-microservices-external",
+		sharedMavenServerIDPrefix + "-microservices-internal",
 		"https://forgejo.example.com/api/packages/platform/maven",
-		"http://forgejo-http.local:3000/api/packages/nguiland/maven",
+		"https://forgejo.example.com/api/packages/common-utils/maven",
+		"https://forgejo.example.com/api/packages/microservices/maven",
+		"http://forgejo-http.local:3000/api/packages/platform/maven",
+		"http://forgejo-http.local:3000/api/packages/common-utils/maven",
+		"http://forgejo-http.local:3000/api/packages/microservices/maven",
 		"<activeProfile>forgejo-registry</activeProfile>",
 	} {
 		if !strings.Contains(settings, expected) {

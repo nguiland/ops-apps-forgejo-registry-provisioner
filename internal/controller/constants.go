@@ -3,6 +3,7 @@ package controller
 const (
 	ManagedOutputLabel           = "registry.nguiland.org/managed-output" // Exported because it is used in the main package
 	bootstrapNamespaceAnnotation = "registry.nguiland.org/bootstrap-namespace"
+	sharedOrganizationAnnotation = "registry.nguiland.org/shared-organization"
 	registryResourceName         = "registry"
 	canonicalSecretName          = "forgejo-package-registry"
 	packageRegistryTokenName     = "package-registry"

@@ -6,9 +6,9 @@ A Kubernetes controller that provisions namespace-isolated Forgejo package regis
 
 - A namespace opts in by carrying the configured `namespace.tenantKey` label (default: `capsule.clastix.io/tenant`). The controller has no Capsule dependency.
 - The controller creates a namespaced `ForgejoRegistryCredentials` resource named `registry`.
-- Each namespace gets a private Forgejo organization named after the namespace and a bot account named `<namespace>-bot`. The namespace whose name matches the shared organization reuses that organization instead of creating a separate one.
+- Each namespace gets a private Forgejo organization named after the namespace and a bot account named `<namespace>-bot`. The namespace whose name matches the configured shared organization reuses that organization instead of creating a separate one.
 - Each bot is an ordinary member of its namespace organization and a member of `package-publishers` with package-write permission.
-- Tenant bots are members of `platform/package-readers` for shared package reads. The bot for the `platform` namespace is already in that organization and is not added to its reader team.
+- A namespace can opt its organization into package sharing with `registry.nguiland.org/shared-organization: "true"`. The controller creates its package-only `package-readers` team and adds tenant bots to every shared organization's reader team. A shared organization's own bot uses its publisher team there.
 - One namespace-specific PAT is distributed through a canonical basic-auth Secret and enabled Docker, Maven, and npm output Secrets.
 - Every configured registry endpoint is included in generated outputs. Maven IDs are endpoint-specific.
 - The Helm chart is maintained separately; this repository owns the Go API types and generated CRD source.
@@ -59,9 +59,12 @@ metadata:
     capsule.clastix.io/tenant: maven
   annotations:
     registry.nguiland.org/output.maven: "false"
+    registry.nguiland.org/shared-organization: "true"
 ```
 
 Supported annotations are `registry.nguiland.org/output.docker`, `registry.nguiland.org/output.maven`, and `registry.nguiland.org/output.npm`. Values must be the strings `"true"` or `"false"`. An omitted annotation defaults that output to enabled. Changing an annotation updates the generated `ForgejoRegistryCredentials`; disabling an output removes its generated Secret, and enabling it again recreates the Secret.
+
+`registry.nguiland.org/shared-organization` also accepts `"true"` or `"false"`. Set it to `"true"` on a tenant namespace to make that namespace's Forgejo organization readable by all tenant bots. The controller refreshes other tenants' memberships and generated Maven/npm settings when namespace annotations change. The configured `registry.sharedOrganization` remains shared for compatibility and is included alongside any opted-in organizations.
 
 Endpoint URLs must be HTTP(S) origins with no path, query, or fragment. All endpoints must address the same Forgejo instance. IDs must be unique and are used in Maven server/repository IDs.
 

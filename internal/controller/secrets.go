@@ -12,17 +12,23 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (r *RegistryReconciler) reconcileSecrets(ctx context.Context, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string) error {
+func (r *RegistryReconciler) reconcileSecrets(
+	ctx context.Context,
+	resource *registryv1alpha1.ForgejoRegistryCredentials,
+	identity namespaceIdentity,
+	pat string,
+	sharedOrganizations []string,
+) error {
 	if err := r.reconcileCanonicalCredentialsSecret(ctx, resource, identity, pat); err != nil {
 		return err
 	}
 	if err := r.reconcileDockerSecret(ctx, resource, identity, pat); err != nil {
 		return err
 	}
-	if err := r.reconcileMavenSecret(ctx, resource, identity, pat); err != nil {
+	if err := r.reconcileMavenSecret(ctx, resource, identity, pat, sharedOrganizations); err != nil {
 		return err
 	}
-	if err := r.reconcileNPMSecret(ctx, resource, identity, pat); err != nil {
+	if err := r.reconcileNPMSecret(ctx, resource, identity, pat, sharedOrganizations); err != nil {
 		return err
 	}
 
@@ -68,9 +74,9 @@ func (r *RegistryReconciler) reconcileDockerSecret(ctx context.Context, resource
 	return nil
 }
 
-func (r *RegistryReconciler) reconcileMavenSecret(ctx context.Context, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string) error {
+func (r *RegistryReconciler) reconcileMavenSecret(ctx context.Context, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string, sharedOrganizations []string) error {
 	if resource.OutputEnabled(resource.Spec.Outputs.Maven.Enabled) {
-		secret, err := mavenSecret(resource, identity, pat, r.Config)
+		secret, err := mavenSecret(resource, identity, pat, r.Config, sharedOrganizations)
 		if err != nil {
 			return err
 		}
@@ -84,9 +90,9 @@ func (r *RegistryReconciler) reconcileMavenSecret(ctx context.Context, resource 
 	return nil
 }
 
-func (r *RegistryReconciler) reconcileNPMSecret(ctx context.Context, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string) error {
+func (r *RegistryReconciler) reconcileNPMSecret(ctx context.Context, resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string, sharedOrganizations []string) error {
 	if resource.OutputEnabled(resource.Spec.Outputs.NPM.Enabled) {
-		secret, err := npmSecret(resource, identity, pat, r.Config.Registry.Endpoints, r.Config.Registry.SharedOrganization)
+		secret, err := npmSecret(resource, identity, pat, r.Config.Registry.Endpoints, sharedOrganizations)
 		if err != nil {
 			return err
 		}

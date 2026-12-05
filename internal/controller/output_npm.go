@@ -11,12 +11,25 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func npmSecret(resource *registryv1alpha1.ForgejoRegistryCredentials, identity namespaceIdentity, pat string, endpoints []config.Endpoint, sharedOrganization string) (*corev1.Secret, error) {
+func npmSecret(
+	resource *registryv1alpha1.ForgejoRegistryCredentials,
+	identity namespaceIdentity,
+	pat string,
+	endpoints []config.Endpoint,
+	sharedOrganizations []string,
+) (*corev1.Secret, error) {
 	var lines []string
 	for _, endpoint := range endpoints {
 		parsed, _ := url.Parse(endpoint.URL)
 		host := strings.ToLower(parsed.Host)
-		for _, owner := range []string{identity.Organization, sharedOrganization} {
+		owners := []string{identity.Organization}
+		for _, owner := range sharedOrganizations {
+			if strings.EqualFold(owner, identity.Organization) {
+				continue
+			}
+			owners = append(owners, owner)
+		}
+		for _, owner := range owners {
 			lines = append(lines, fmt.Sprintf("//%s/api/packages/%s/npm/:_authToken=%s", host, owner, pat))
 		}
 	}

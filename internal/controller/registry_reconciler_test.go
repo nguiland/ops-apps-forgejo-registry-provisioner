@@ -134,7 +134,7 @@ func TestEnsureForgejoIdentity_PlatformNamespaceUsesSharedOrganization_SkipShare
 	if err != nil {
 		t.Fatal(err)
 	}
-	pat, err := reconciler.ensureForgejoIdentity(context.Background(), forgejo.New(server.URL, "admin", "password"), resource, identity)
+	pat, err := reconciler.ensureForgejoIdentity(context.Background(), forgejo.New(server.URL, "admin", "password"), resource, identity, []string{"platform"})
 	if err != nil {
 		t.Fatalf("ensureForgejoIdentity() error = %v", err)
 	}
@@ -209,7 +209,7 @@ func TestReconcileSecrets_BootstrapDockerSecretIsMarked_AdoptSecret(t *testing.T
 		Organization: "platform",
 		Account:      "platform-bot",
 	}
-	if err := reconciler.reconcileSecrets(context.Background(), resource, identity, "controller-pat"); err != nil {
+	if err := reconciler.reconcileSecrets(context.Background(), resource, identity, "controller-pat", []string{"platform"}); err != nil {
 		t.Fatalf("reconcileSecrets() error = %v", err)
 	}
 
@@ -283,7 +283,7 @@ func TestReconcileSecrets_DockerSecretIsUnmarked_RejectAdoption(t *testing.T) {
 		Organization: "platform",
 		Account:      "platform-bot",
 	}
-	if err := reconciler.reconcileSecrets(context.Background(), resource, identity, "controller-pat"); err == nil {
+	if err := reconciler.reconcileSecrets(context.Background(), resource, identity, "controller-pat", []string{"platform"}); err == nil {
 		t.Fatalf("expected error refusing to adopt unmarked Secret, got nil")
 	}
 }
